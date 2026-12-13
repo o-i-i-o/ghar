@@ -48,6 +48,11 @@ pub fn probe(config: &Config) -> bool {
             match child.try_wait() {
                 Ok(Some(status)) => return Ok(status.success()),
                 Ok(None) => {
+                    if crate::platform::stop_requested() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("stop requested during IPv6 probe".into());
+                    }
                     if started.elapsed() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();

@@ -414,7 +414,7 @@ pub mod service {
             win32_exit_code: win32_code,
             service_specific_exit_code: service_code,
             check_point: if state == SERVICE_START_PENDING { 1 } else { 0 },
-            wait_hint: 10_000,
+            wait_hint: 45_000,
         };
         unsafe { SetServiceStatus(*handle, &mut status) };
     }

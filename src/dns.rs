@@ -26,6 +26,15 @@ pub struct Answer {
     pub server: String,
 }
 
+pub struct Resolution {
+    pub answers: Vec<Answer>,
+    /// Families whose results cannot prove that old addresses should be
+    /// removed: all transports failed, answers were unusable, or failures were
+    /// mixed with empty answers. A unanimous successful NODATA result is not
+    /// included, so an explicitly removed record can still be aged out.
+    pub preserve_families: Vec<IpVersion>,
+}
+
 pub fn parse_server(raw: &str) -> Result<DnsServer, String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -91,7 +100,7 @@ pub fn validate_hostname(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn resolve_all(config: &Config, modes: &[IpVersion]) -> Vec<Answer> {
+pub fn resolve_all(config: &Config, modes: &[IpVersion]) -> Resolution {
     let mut servers = Vec::new();
     for raw in &config.dns_servers {
         match parse_server(raw) {
@@ -122,37 +131,69 @@ pub fn resolve_all(config: &Config, modes: &[IpVersion]) -> Vec<Answer> {
     });
 
     let mut answers = Vec::new();
-    for (server, mode, result) in results {
-        match result {
-            Ok(Ok((ips, elapsed))) => {
-                log_debug!(
-                    "{} {:?} returned {:?} in {} ms",
-                    server.label,
-                    mode,
-                    ips,
-                    elapsed.as_millis()
-                );
-                for ip in ips {
-                    answers.push(Answer {
-                        ip,
-                        elapsed,
-                        server: server.label.clone(),
-                    });
+    let mut preserve_families = Vec::new();
+    for mode in modes {
+        let mut successful_responses = 0usize;
+        let mut failed_responses = 0usize;
+        let mut address_responses = 0usize;
+        let mut usable_addresses = 0usize;
+        for (server, result_mode, result) in &results {
+            if result_mode != mode {
+                continue;
+            }
+            match result {
+                Ok(Ok((ips, elapsed))) => {
+                    successful_responses += 1;
+                    if !ips.is_empty() {
+                        address_responses += 1;
+                    }
+                    usable_addresses += ips
+                        .iter()
+                        .filter(|ip| config.allow_non_global || is_safe_global(ip))
+                        .count();
+                    log_debug!(
+                        "{} {:?} returned {:?} in {} ms",
+                        server.label,
+                        mode,
+                        ips,
+                        elapsed.as_millis()
+                    );
+                    for ip in ips {
+                        answers.push(Answer {
+                            ip: *ip,
+                            elapsed: *elapsed,
+                            server: server.label.clone(),
+                        });
+                    }
+                }
+                Ok(Err(error)) => {
+                    failed_responses += 1;
+                    // A missing AAAA record is normal on IPv4-only deployments.
+                    if *mode == IpVersion::Ipv6 {
+                        log_debug!("DNS {} {:?} unavailable: {error}", server.label, mode);
+                    } else {
+                        log_warn!("DNS {} {:?} failed: {error}", server.label, mode);
+                    }
+                }
+                Err(_) => {
+                    failed_responses += 1;
+                    log_warn!("DNS {} worker panicked", server.label);
                 }
             }
-            Ok(Err(error)) => {
-                // A missing AAAA record is normal on IPv4-only deployments.
-                if mode == IpVersion::Ipv6 {
-                    log_debug!("DNS {} {:?} unavailable: {error}", server.label, mode);
-                } else {
-                    log_warn!("DNS {} {:?} failed: {error}", server.label, mode);
-                }
-            }
-            Err(_) => log_warn!("DNS {} worker panicked", server.label),
+        }
+        let unanimous_nodata = successful_responses > 0
+            && failed_responses == 0
+            && address_responses == 0
+            && usable_addresses == 0;
+        if usable_addresses == 0 && !unanimous_nodata {
+            preserve_families.push(*mode);
         }
     }
     answers.sort_by_key(|answer| answer.elapsed);
-    answers
+    Resolution {
+        answers,
+        preserve_families,
+    }
 }
 
 /// Selects distinct addresses, balancing address families when there is room
@@ -219,7 +260,7 @@ fn is_global_v4(ip: &Ipv4Addr) -> bool {
         || o[0] == 0
         || (o[0] == 100 && (o[1] & 0xc0) == 64) // CGNAT 100.64/10
         || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
-        || (o[0] == 192 && o[1] == 0 && o[2] == 24) // documentation
+        || (o[0] == 192 && o[1] == 0 && o[2] == 2) // TEST-NET-1 documentation
         || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking
         || (o[0] == 198 && o[1] == 51 && o[2] == 100) // documentation
         || (o[0] == 203 && o[1] == 0 && o[2] == 113) // documentation
@@ -246,26 +287,47 @@ fn query_server(
     timeout: Duration,
 ) -> Result<(Vec<IpAddr>, Duration), String> {
     let started = Instant::now();
+    let deadline = started + timeout;
     let (id, query) = build_query(hostname, ip_version)?;
     let mut response = match server.protocol {
-        Protocol::Udp => udp_exchange(server.address, &query, timeout)?,
-        Protocol::Tcp => tcp_exchange(server.address, &query, timeout)?,
+        Protocol::Udp => udp_exchange(server.address, &query, deadline)?,
+        Protocol::Tcp => tcp_exchange(server.address, &query, deadline)?,
     };
     let (mut ips, truncated) = parse_response(&query, &response, id)?;
     if truncated {
         if server.protocol != Protocol::Udp {
             return Err("truncated TCP DNS response".into());
         }
-        response = tcp_exchange(server.address, &query, timeout)?;
+        response = tcp_exchange(server.address, &query, deadline)?;
         (ips, _) = parse_response(&query, &response, id)?;
-    }
-    if ips.is_empty() {
-        return Err("response contained no matching addresses".into());
     }
     Ok((ips, started.elapsed()))
 }
 
-fn udp_exchange(address: SocketAddr, query: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+fn remaining_time(deadline: Instant) -> Result<Duration, String> {
+    if crate::platform::stop_requested() {
+        return Err("stop requested during DNS query".into());
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err("DNS query deadline exceeded".into())
+    } else {
+        Ok(remaining)
+    }
+}
+
+fn io_wait_time(deadline: Instant) -> Result<Duration, String> {
+    Ok(remaining_time(deadline)?.min(Duration::from_millis(100)))
+}
+
+fn is_timeout(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+fn udp_exchange(address: SocketAddr, query: &[u8], deadline: Instant) -> Result<Vec<u8>, String> {
     let socket = UdpSocket::bind(if address.is_ipv4() {
         "0.0.0.0:0"
     } else {
@@ -273,10 +335,10 @@ fn udp_exchange(address: SocketAddr, query: &[u8], timeout: Duration) -> Result<
     })
     .map_err(|e| format!("UDP bind failed: {e}"))?;
     socket
-        .set_read_timeout(Some(timeout))
+        .set_read_timeout(Some(io_wait_time(deadline)?))
         .map_err(|e| e.to_string())?;
     socket
-        .set_write_timeout(Some(timeout))
+        .set_write_timeout(Some(remaining_time(deadline)?))
         .map_err(|e| e.to_string())?;
     socket
         .connect(address)
@@ -285,40 +347,93 @@ fn udp_exchange(address: SocketAddr, query: &[u8], timeout: Duration) -> Result<
         .send(query)
         .map_err(|e| format!("send failed: {e}"))?;
     let mut buffer = vec![0u8; 4096];
-    let size = socket
-        .recv(&mut buffer)
-        .map_err(|e| format!("receive failed: {e}"))?;
-    buffer.truncate(size);
-    Ok(buffer)
+    loop {
+        match socket.recv(&mut buffer) {
+            Ok(size) => {
+                buffer.truncate(size);
+                return Ok(buffer);
+            }
+            Err(error) if is_timeout(&error) => {
+                remaining_time(deadline)?;
+            }
+            Err(error) => return Err(format!("receive failed: {error}")),
+        }
+    }
 }
 
-fn tcp_exchange(address: SocketAddr, query: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
-    let mut stream = TcpStream::connect_timeout(&address, timeout)
+fn write_all_deadline(
+    stream: &mut TcpStream,
+    mut bytes: &[u8],
+    deadline: Instant,
+    context: &str,
+) -> Result<(), String> {
+    while !bytes.is_empty() {
+        stream
+            .set_write_timeout(Some(remaining_time(deadline)?))
+            .map_err(|e| e.to_string())?;
+        let written = stream.write(bytes).map_err(|e| format!("{context}: {e}"))?;
+        if written == 0 {
+            return Err(format!("{context}: connection closed"));
+        }
+        bytes = &bytes[written..];
+    }
+    Ok(())
+}
+
+fn read_exact_deadline(
+    stream: &mut TcpStream,
+    mut bytes: &mut [u8],
+    deadline: Instant,
+    context: &str,
+) -> Result<(), String> {
+    while !bytes.is_empty() {
+        // Refresh the timeout before every read so a peer cannot extend the
+        // total query deadline by dripping bytes within each read timeout.
+        stream
+            .set_read_timeout(Some(io_wait_time(deadline)?))
+            .map_err(|e| e.to_string())?;
+        match stream.read(bytes) {
+            Ok(0) => return Err(format!("{context}: unexpected end of stream")),
+            Ok(read) => bytes = &mut bytes[read..],
+            Err(error) if is_timeout(&error) => {
+                remaining_time(deadline)?;
+            }
+            Err(error) => return Err(format!("{context}: {error}")),
+        }
+    }
+    Ok(())
+}
+
+fn tcp_exchange(address: SocketAddr, query: &[u8], deadline: Instant) -> Result<Vec<u8>, String> {
+    let mut stream = TcpStream::connect_timeout(&address, remaining_time(deadline)?)
         .map_err(|e| format!("TCP connect failed: {e}"))?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_write_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
     let length = u16::try_from(query.len()).map_err(|_| "DNS query too large")?;
-    stream
-        .write_all(&length.to_be_bytes())
-        .and_then(|_| stream.write_all(query))
-        .map_err(|e| format!("TCP send failed: {e}"))?;
+    write_all_deadline(
+        &mut stream,
+        &length.to_be_bytes(),
+        deadline,
+        "TCP length send failed",
+    )?;
+    write_all_deadline(&mut stream, query, deadline, "TCP send failed")?;
 
     let mut length_bytes = [0u8; 2];
-    stream
-        .read_exact(&mut length_bytes)
-        .map_err(|e| format!("TCP length read failed: {e}"))?;
+    read_exact_deadline(
+        &mut stream,
+        &mut length_bytes,
+        deadline,
+        "TCP length read failed",
+    )?;
     let length = u16::from_be_bytes(length_bytes) as usize;
     if !(12..=MAX_DNS_MESSAGE).contains(&length) {
         return Err(format!("invalid TCP DNS response length: {length}"));
     }
     let mut buffer = vec![0u8; length];
-    stream
-        .read_exact(&mut buffer)
-        .map_err(|e| format!("TCP response read failed: {e}"))?;
+    read_exact_deadline(
+        &mut stream,
+        &mut buffer,
+        deadline,
+        "TCP response read failed",
+    )?;
     Ok(buffer)
 }
 
@@ -407,8 +522,8 @@ fn parse_response(
     }
     let questions = u16::from_be_bytes([response[4], response[5]]);
     let answers = u16::from_be_bytes([response[6], response[7]]);
-    if questions != 1 || answers == 0 {
-        return Err("DNS response has no answers".into());
+    if questions != 1 {
+        return Err("DNS response does not contain exactly one question".into());
     }
 
     let expected_type = u16::from_be_bytes([query[query.len() - 4], query[query.len() - 3]]);
@@ -450,6 +565,12 @@ fn parse_response(
             ips.push(IpAddr::V6(Ipv6Addr::from(octets)));
         }
         cursor = end;
+    }
+    if ips.is_empty() && answers > 0 {
+        // ANCOUNT=0 with rcode=0 is NODATA and may legitimately remove old
+        // addresses. Answer records without any matching A/AAAA data are not
+        // proof of absence (for example, an unusable CNAME-only response).
+        return Err("response contained no matching addresses".into());
     }
     Ok((ips, false))
 }
@@ -673,6 +794,52 @@ mod tests {
             },
         ];
         assert_eq!(select_ips(&answers, 2, false).len(), 2);
+    }
+
+    #[test]
+    fn rejects_documentation_and_reserved_ranges() {
+        assert!(!is_safe_global(&"192.0.2.123".parse().unwrap()));
+        assert!(!is_safe_global(&"198.51.100.1".parse().unwrap()));
+        assert!(!is_safe_global(&"203.0.113.1".parse().unwrap()));
+        assert!(!is_safe_global(&"2001:db8::1".parse().unwrap()));
+        assert!(is_safe_global(&"140.82.112.4".parse().unwrap()));
+    }
+
+    #[test]
+    fn tcp_slow_drip_cannot_extend_total_deadline() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut length = [0u8; 2];
+            stream.read_exact(&mut length).unwrap();
+            let query_len = u16::from_be_bytes(length) as usize;
+            let mut query = vec![0u8; query_len];
+            stream.read_exact(&mut query).unwrap();
+            stream.write_all(&64u16.to_be_bytes()).unwrap();
+            for _ in 0..40 {
+                if stream.write_all(&[0x81]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let (_id, query) = build_query("github.com", IpVersion::Ipv4).unwrap();
+        let started = Instant::now();
+        let result = tcp_exchange(address, &query, started + Duration::from_millis(150));
+        let elapsed = started.elapsed();
+        assert!(result.is_err(), "slow response unexpectedly succeeded");
+        assert!(
+            elapsed < Duration::from_millis(700),
+            "query exceeded total deadline: {elapsed:?}"
+        );
+        let _ = server.join();
     }
 
     #[test]

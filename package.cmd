@@ -40,8 +40,11 @@ if errorlevel 1 (
 
 if not exist "dist\ghar-windows-x86_64" mkdir "dist\ghar-windows-x86_64"
 copy /Y "target\x86_64-pc-windows-msvc\release\ghar.exe" "dist\ghar-windows-x86_64\ghar.exe" >nul
+if errorlevel 1 exit /b 1
 copy /Y "packaging\windows\ghar.toml.example" "dist\ghar-windows-x86_64\ghar.toml.example" >nul
+if errorlevel 1 exit /b 1
 copy /Y "packaging\windows\install.cmd" "dist\ghar-windows-x86_64\install.cmd" >nul
+if errorlevel 1 exit /b 1
 copy /Y "packaging\windows\uninstall.cmd" "dist\ghar-windows-x86_64\uninstall.cmd" >nul
 if errorlevel 1 exit /b 1
 

@@ -46,6 +46,10 @@ pub fn run(config: Config) -> Result<(), String> {
             Ok(UpdateResult::Unchanged) => log_debug!("hosts already up to date"),
             Ok(UpdateResult::Updated | UpdateResult::Deferred) => {}
             Ok(_) => log_warn!("unexpected hosts update result"),
+            Err(error) if platform::stop_requested() => {
+                log_info!("stop requested; update cycle cancelled: {error}");
+                break;
+            }
             Err(error) => {
                 log_warn!("update cycle failed; retaining existing hosts entries: {error}")
             }
@@ -77,23 +81,47 @@ pub fn tick(
             }
         }
     };
-    log_debug!("DNS modes for this cycle: {modes:?}");
-    let answers = resolve_all(config, &modes);
-    let selected = select_ips(&answers, config.selected_ips, config.allow_non_global);
-    if selected.is_empty() {
-        return Err("no valid addresses received from any DNS server".into());
+    if respect_cooldown && platform::stop_requested() {
+        return Err("stop requested during address-family probe".into());
     }
-    log_info!(
-        "selected {} for {}: {}",
-        selected.len(),
-        config.hostname,
-        selected
-            .iter()
-            .map(|ip| ip.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+    log_debug!("DNS modes for this cycle: {modes:?}");
+    if respect_cooldown && platform::stop_requested() {
+        return Err("stop requested before DNS resolution".into());
+    }
+    let resolution = resolve_all(config, &modes);
+    if respect_cooldown && platform::stop_requested() {
+        return Err("stop requested after DNS resolution".into());
+    }
+    let selected = select_ips(
+        &resolution.answers,
+        config.selected_ips,
+        config.allow_non_global,
     );
-    let result = hosts::update(config, &selected, dry_run, respect_cooldown)?;
+    let all_families_unusable = modes
+        .iter()
+        .all(|mode| resolution.preserve_families.contains(mode));
+    if selected.is_empty() && all_families_unusable {
+        return Err("no usable new addresses; retaining existing managed block".into());
+    }
+    if !selected.is_empty() {
+        log_info!(
+            "selected {} for {}: {}",
+            selected.len(),
+            config.hostname,
+            selected
+                .iter()
+                .map(|ip| ip.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    let result = hosts::update_with_failures(
+        config,
+        &selected,
+        &resolution.preserve_families,
+        dry_run,
+        respect_cooldown,
+    )?;
     if result == UpdateResult::Updated && !dry_run && config.flush_dns_cache {
         platform::flush_dns_cache();
     }

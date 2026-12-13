@@ -51,6 +51,12 @@ if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
     systemctl daemon-reload
     systemctl enable ghar.service
     systemctl restart ghar.service
+    sleep 2
+    if ! systemctl is-active --quiet ghar.service; then
+        echo "ghar.service did not remain active after startup." >&2
+        systemctl --no-pager --full status ghar.service || true
+        exit 1
+    fi
     systemctl --no-pager --full status ghar.service || true
     echo "ghar installed and started: systemctl status ghar"
 elif command -v rc-update >/dev/null 2>&1; then

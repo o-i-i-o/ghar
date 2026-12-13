@@ -53,7 +53,7 @@ if ($LASTEXITCODE -ne 0) { throw "Configuration validation failed; service was n
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($null -ne $existing -and $existing.Status -ne "Stopped") {
     Stop-Service -Name $ServiceName -Force
-    $existing.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(20))
+    $existing.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(45))
 }
 
 Copy-Item -LiteralPath $binary -Destination $installedExe -Force
@@ -71,6 +71,11 @@ sc.exe failure $ServiceName reset= 86400 actions= restart/10000/restart/30000/re
 if ($LASTEXITCODE -ne 0) { throw "sc.exe failure configuration failed with exit code $LASTEXITCODE" }
 Start-Service -Name $ServiceName
 Start-Sleep -Seconds 2
-Get-Service -Name $ServiceName | Format-List Name, Status, StartType
-Write-Host "ghar installed. Logs: $ConfigDir\ghar.log"
+$service = Get-Service -Name $ServiceName -ErrorAction Stop
+$service.Refresh()
+if ($service.Status -ne "Running") {
+    throw "ghar service did not remain running after startup. Check $ConfigDir\ghar.log and Windows Event Viewer."
+}
+$service | Format-List Name, Status, StartType
+Write-Host "ghar installed and running. Logs: $ConfigDir\ghar.log"
 Write-Host "Preview: `"$installedExe`" once --config `"$configFile`" --dry-run"

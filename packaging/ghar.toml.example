@@ -35,7 +35,8 @@ selected_ips = 2
 
 # Minimum seconds between automatic hosts replacements when the address set
 # changes. DNS answers often rotate among equivalent GitHub IPs; 300 avoids
-# rewriting hosts and backups every minute. Same address set never rewrites.
+# rewriting hosts and backups every minute. The same pristine address set
+# never rewrites; extra aliases/comments inside the block are repaired at once.
 # Manual "ghar once" ignores this cooldown. Set 0 to disable it.
 min_update_interval_secs = 300
 

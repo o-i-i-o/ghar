@@ -29,7 +29,7 @@ $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($null -ne $service) {
     if ($service.Status -ne "Stopped") {
         Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
-        $service.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(20))
+        $service.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(45))
     }
     sc.exe delete $ServiceName | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "sc.exe delete failed with exit code $LASTEXITCODE" }
@@ -48,7 +48,13 @@ if (Test-Path -LiteralPath $binary -PathType Leaf) {
     Write-Host "Installed ghar.exe missing; using package copy for hosts cleanup."
 }
 if ($null -ne $cleanupBinary) {
-    & $cleanupBinary remove --config $configFile
+    if (Test-Path -LiteralPath $configFile -PathType Leaf) {
+        & $cleanupBinary remove --config $configFile
+    } else {
+        Write-Host "Configuration is missing; cleaning only the built-in default hosts path."
+        Remove-Item Env:GHAR_CONFIG -ErrorAction SilentlyContinue
+        & $cleanupBinary remove
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Hosts cleanup failed. Inspect $env:SystemRoot\System32\drivers\etc\hosts for GHAR markers."
     }

@@ -25,7 +25,8 @@ timeout_ms = 2000
 selected_ips = 2
 
 # Cooldown for automatic writes when the address set changes; 0 disables it.
-# Reordering or repeating the same IP set does not write hosts.
+# Reordering or repeating the same pristine IP set does not write hosts;
+# extra aliases or comments inside the managed block are repaired immediately.
 # Manual "ghar once" always applies immediately.
 min_update_interval_secs = 300
 

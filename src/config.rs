@@ -191,30 +191,65 @@ pub struct CleanupSettings {
     pub hosts_path: Option<PathBuf>,
     #[serde(default = "default_backup_count")]
     pub backup_count: usize,
+    #[serde(flatten)]
+    other: toml::Table,
 }
 
+const KNOWN_CONFIG_KEYS: &[&str] = &[
+    "hostname",
+    "ip_version",
+    "ipv6_probe_host",
+    "ipv6_probe_timeout_ms",
+    "ipv6_probe_command",
+    "dns_servers",
+    "interval_secs",
+    "timeout_ms",
+    "selected_ips",
+    "min_update_interval_secs",
+    "allow_non_global",
+    "allow_external_conflicts",
+    "flush_dns_cache",
+    "hosts_path",
+    "log_path",
+    "backup_count",
+    "verbose",
+];
+
 impl CleanupSettings {
-    /// Removal must remain possible when DNS settings are invalid or absent.
-    pub fn load(path: &Path) -> Result<Self, String> {
+    /// Removal must remain possible when DNS settings are invalid. Missing
+    /// files are only accepted for an implicit default configuration path.
+    pub fn load(path: &Path, allow_missing: bool) -> Result<Self, String> {
         match fs::read_to_string(path) {
-            Ok(text) => {
-                let settings: Self = toml::from_str(&text).map_err(|e| {
-                    format!(
-                        "cannot read hosts cleanup settings from {}: {e}",
-                        path.display()
-                    )
-                })?;
-                if settings.backup_count > 20 {
-                    return Err("backup_count must be between 0 and 20".into());
-                }
-                Ok(settings)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self {
-                hosts_path: None,
-                backup_count: 3,
+            Ok(text) => Self::parse(&text).map_err(|e| {
+                format!(
+                    "cannot read hosts cleanup settings from {}: {e}",
+                    path.display()
+                )
             }),
+            Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Self {
+                    hosts_path: None,
+                    backup_count: 3,
+                    other: toml::Table::new(),
+                })
+            }
             Err(error) => Err(format!("cannot read config {}: {error}", path.display())),
         }
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let settings: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        if let Some(key) = settings
+            .other
+            .keys()
+            .find(|key| !KNOWN_CONFIG_KEYS.contains(&key.as_str()))
+        {
+            return Err(format!("unknown configuration field: {key}"));
+        }
+        if settings.backup_count > 20 {
+            return Err("backup_count must be between 0 and 20".into());
+        }
+        Ok(settings)
     }
 
     pub fn hosts_path(&self) -> PathBuf {
@@ -279,6 +314,26 @@ mod tests {
         assert!(config.normalize_and_validate().is_ok());
         config.ipv6_probe_host = "not a valid host".into();
         assert!(config.normalize_and_validate().is_err());
+    }
+
+    #[test]
+    fn cleanup_settings_reject_typos_and_limit_backups() {
+        assert!(CleanupSettings::parse("hosts_path = \"/tmp/hosts\"\n").is_ok());
+        assert!(
+            CleanupSettings::parse(
+                "hostname = \"github.com\"\ndns_servers = [\"127.0.0.1\"]\nverbose = true\n"
+            )
+            .is_ok()
+        );
+        assert!(CleanupSettings::parse(include_str!("../packaging/ghar.toml.example")).is_ok());
+        assert!(
+            CleanupSettings::parse(include_str!("../packaging/windows/ghar.toml.example")).is_ok()
+        );
+        assert!(CleanupSettings::parse("hosts_pth = \"/tmp/hosts\"\n").is_err());
+        assert!(CleanupSettings::parse("backup_count = 21\n").is_err());
+        let missing = Path::new("/definitely/missing/ghar/config.toml");
+        assert!(CleanupSettings::load(missing, false).is_err());
+        assert!(CleanupSettings::load(missing, true).is_ok());
     }
 
     #[test]

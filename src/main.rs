@@ -99,6 +99,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let explicit_config = args.config.is_some() || std::env::var_os("GHAR_CONFIG").is_some();
     let path = resolve_config_path(args.config);
 
     #[cfg(windows)]
@@ -114,7 +115,13 @@ fn main() -> ExitCode {
 
     let result = match args.command.as_str() {
         "run" => return ExitCode::from(daemon::run_path(path) as u8),
-        "validate" => Config::load(&path).map(|_| ()),
+        "validate" => match Config::load(&path) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                eprintln!("[ERROR] {error}");
+                return ExitCode::from(2);
+            }
+        },
         "once" => {
             let config = match load_logged(&path) {
                 Ok(config) => config,
@@ -123,7 +130,7 @@ fn main() -> ExitCode {
             daemon::tick(&config, args.dry_run, false).map(|_| ())
         }
         "remove" => {
-            let settings = match CleanupSettings::load(&path) {
+            let settings = match CleanupSettings::load(&path, !explicit_config) {
                 Ok(settings) => settings,
                 Err(error) => {
                     eprintln!("[ERROR] {error}");
