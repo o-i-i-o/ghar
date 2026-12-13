@@ -1,0 +1,38 @@
+[Unit]
+Description=ghar - GitHub auto resolver
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ghar run --config /etc/ghar/config.toml
+ExecStartPre=/usr/local/bin/ghar validate --config /etc/ghar/config.toml
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+KillMode=mixed
+UMask=0077
+LogsDirectory=ghar
+LogsDirectoryMode=0750
+
+# ghar must replace /etc/hosts. systemd hardening still limits its blast radius.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+# Atomic replacement and timestamped backups require creating entries beside
+# /etc/hosts. ghar itself only writes hosts.ghar* and its lock in this directory.
+ReadWritePaths=/etc /var/log/ghar
+
+[Install]
+WantedBy=multi-user.target

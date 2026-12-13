@@ -1,0 +1,18 @@
+[package]
+name = "ghar"
+version = "0.1.0"
+edition = "2024"
+description = "Minimal GitHub hosts updater using configurable DNS resolvers"
+publish = false
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.9"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

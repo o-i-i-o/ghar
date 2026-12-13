@@ -1,0 +1,67 @@
+# ghar configuration. Restart the service after changing this file.
+# Validate with: ghar validate --config /etc/ghar/config.toml
+
+# Only this DNS name is managed. Other GitHub domains are not changed.
+hostname = "github.com"
+# "dual", "ipv4" or "ipv6". dual probes IPv6 before every DNS cycle.
+# If the probe fails or times out, only A records are queried and any old
+# ghar-managed IPv6 entries are removed on the next successful update.
+ip_version = "dual"
+# Any DNS name or literal IPv6 address may be used; default: aliyun.com.
+ipv6_probe_host = "aliyun.com"
+ipv6_probe_timeout_ms = 2000
+# Optional: use a custom ping-compatible executable or wrapper. Arguments are
+# added by ghar automatically; no shell command line is evaluated.
+# Linux default: ping -6 -c 1 -W <seconds> <host>
+# Windows default: ping -6 -n 1 -w <milliseconds> <host>
+# ipv6_probe_command = "/usr/bin/ping"
+
+# UDP is the default; prefix tcp:// when UDP is blocked. Literal IPs only.
+# A custom port may be appended, for example "192.0.2.53:5353".
+# Queries are sent concurrently and ranked by each server's response time.
+dns_servers = [
+    "223.5.5.5",
+    "119.29.29.29",
+    "1.1.1.1",
+    "8.8.8.8",
+]
+
+# How often to resolve, and the per-server query timeout.
+interval_secs = 60
+timeout_ms = 2000
+
+# Number of distinct addresses to write from the fastest valid responses.
+selected_ips = 2
+
+# Minimum seconds between automatic hosts replacements when the address set
+# changes. DNS answers often rotate among equivalent GitHub IPs; 300 avoids
+# rewriting hosts and backups every minute. Same address set never rewrites.
+# Manual "ghar once" ignores this cooldown. Set 0 to disable it.
+min_update_interval_secs = 300
+
+# Reject loopback/private/link-local/reserved answers by default.
+# Enable only for a deliberate internal DNS split-horizon deployment.
+allow_non_global = false
+
+# Refuse to start an update if an unmanaged hosts entry already maps hostname.
+# This avoids an older mapping taking precedence. Enable only after review.
+allow_external_conflicts = false
+
+# Flush the Windows DNS resolver cache after a real hosts change.
+# No external cache command is run on Linux.
+flush_dns_cache = true
+
+# Optional overrides. Defaults are shown below.
+# Linux: /etc/hosts; Windows: %SystemRoot%\System32\drivers\etc\hosts
+# hosts_path = "/etc/hosts"
+
+# Linux journald is used when log_path is absent. Windows service output goes
+# to this file when configured; recommended for troubleshooting.
+# log_path = "/var/log/ghar/ghar.log"
+# Windows example: log_path = "C:\\ProgramData\\ghar\\ghar.log"
+
+# Number of timestamped hosts backups to retain; 0 disables backups.
+backup_count = 3
+
+# Log each DNS server's returned addresses and elapsed time.
+verbose = false

@@ -1,0 +1,41 @@
+# ghar configuration. Restart the service after changing this file.
+# Validate from an elevated terminal:
+#   "C:\Program Files\ghar\ghar.exe" validate --config "C:\ProgramData\ghar\config.toml"
+
+hostname = "github.com"
+# dual runs: ping -6 -n 1 -w <timeout> aliyun.com before each DNS cycle.
+# Failure means IPv4-only for that cycle. Use "ipv4" to disable probing.
+ip_version = "dual"
+# Any DNS name or literal IPv6 address may be used; default: aliyun.com.
+ipv6_probe_host = "aliyun.com"
+ipv6_probe_timeout_ms = 2000
+# Use an absolute path if the service PATH is customized:
+# ipv6_probe_command = "C:\\Windows\\System32\\ping.exe"
+
+# Literal UDP/TCP DNS servers. UDP is unencrypted; use trusted resolvers.
+dns_servers = [
+    "223.5.5.5",
+    "119.29.29.29",
+    "1.1.1.1",
+    "8.8.8.8",
+]
+
+interval_secs = 60
+timeout_ms = 2000
+selected_ips = 2
+
+# Cooldown for automatic writes when the address set changes; 0 disables it.
+# Reordering or repeating the same IP set does not write hosts.
+# Manual "ghar once" always applies immediately.
+min_update_interval_secs = 300
+
+allow_non_global = false
+allow_external_conflicts = false
+flush_dns_cache = true
+
+# Default: %SystemRoot%\System32\drivers\etc\hosts
+# hosts_path = "C:\\Windows\\System32\\drivers\\etc\\hosts"
+
+log_path = "C:\\ProgramData\\ghar\\ghar.log"
+backup_count = 3
+verbose = false
